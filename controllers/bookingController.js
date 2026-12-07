@@ -1,3 +1,4 @@
+import { emitToUser } from '../utils/socket.js';
 import Booking from '../models/Booking.js';
 import Spot from '../models/Spot.js';
 import Payment from '../models/Payment.js';
@@ -159,6 +160,14 @@ export const requestBooking = async (req, res) => {
       booking_status: 'Pending',
     });
 
+    emitToUser(spot.host_id, 'new_booking_request', {
+      bookingId: booking._id,
+      spotAddress: spot.street_address,
+      driverName: req.user.full_name,
+      totalFee: booking.total_fee,
+      message: `${req.user.full_name} requested ${spot.street_address} (Rs. ${booking.total_fee}).`,
+    });
+
     return res
       .status(201)
       .json({ message: 'Booking request submitted successfully.', booking });
@@ -200,6 +209,14 @@ export const respondToBooking = async (req, res) => {
 
     booking.booking_status = decision === 'Accept' ? 'Confirmed' : 'Declined';
     await booking.save();
+    emitToUser(booking.driver_id, 'booking_status_updated', {
+      bookingId: booking._id,
+      status: booking.booking_status,
+      message:
+        decision === 'Accept'
+          ? 'Your booking request was accepted by the host!'
+          : 'Your booking request was declined. Please choose another spot.',
+    });
 
     return res.status(200).json({
       message: `Booking ${decision.toLowerCase()}ed successfully.`,
@@ -250,6 +267,12 @@ export const checkInBooking = async (req, res) => {
     booking.actual_checkin = new Date();
     booking.booking_status = 'Active_Parking';
     await booking.save();
+    // In checkInBooking:
+    emitToUser(booking.host_id, 'booking_status_updated', {
+      bookingId: booking._id,
+      status: 'Active_Parking',
+      message: 'Driver has checked in to your parking spot.',
+    });
 
     return res
       .status(200)
@@ -315,6 +338,12 @@ export const checkOutBooking = async (req, res) => {
       booking.review_comment = review_comment.trim();
     if (payment_gateway) booking.payment_gateway = payment_gateway;
     await booking.save();
+    // In checkOutBooking:
+    emitToUser(booking.host_id, 'booking_status_updated', {
+      bookingId: booking._id,
+      status: 'Completed',
+      message: `Driver checked out. Total settled: Rs. ${booking.total_fee}.`,
+    });
 
     // Settle in Payment ledger with updated total fee
     await Payment.create({
@@ -365,7 +394,12 @@ export const cancelBooking = async (req, res) => {
 
     booking.booking_status = 'Cancelled';
     await booking.save();
-
+    // In cancelBooking:
+    emitToUser(booking.host_id, 'booking_status_updated', {
+      bookingId: booking._id,
+      status: 'Cancelled',
+      message: 'A driver cancelled their booking request.',
+    });
     return res
       .status(200)
       .json({ message: 'Booking cancelled successfully.', booking });
