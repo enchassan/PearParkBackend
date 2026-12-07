@@ -35,6 +35,25 @@ const spotSchema = new mongoose.Schema(
       enum: ['Approved', 'Pending', 'Suspended'],
       default: 'Pending',
     },
+    availability: {
+      days: {
+        type: [String],
+        enum: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+        default: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+      },
+      start_hour: {
+        type: Number,
+        min: 0,
+        max: 23,
+        default: 0,
+      },
+      end_hour: {
+        type: Number,
+        min: 1,
+        max: 24,
+        default: 24,
+      },
+    },
     location: {
       type: {
         type: String,
@@ -49,7 +68,7 @@ const spotSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 spotSchema.index({ location: '2dsphere' });

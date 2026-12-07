@@ -1,6 +1,12 @@
 import Spot from '../models/Spot.js';
 import Booking from '../models/Booking.js';
 
+const DEFAULT_AVAILABILITY = {
+  days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+  start_hour: 0,
+  end_hour: 24,
+};
+
 // 1. List All Spots (Optional: ?mine=true for Host)
 export const listSpots = async (req, res) => {
   try {
@@ -53,10 +59,16 @@ export const createSpot = async (req, res) => {
       special_instructions,
       hourly_rate,
       spot_images,
+      availability,
       is_active,
-      spot_status,
       location,
     } = req.body;
+
+    if (!['Host', 'SuperAdmin'].includes(req.user.role)) {
+      return res.status(403).json({
+        message: 'Only verified Hosts or Admins can create parking spots.',
+      });
+    }
 
     if (req.user.role === 'Host' && !req.user.is_profile_verified) {
       return res.status(403).json({
@@ -81,6 +93,21 @@ export const createSpot = async (req, res) => {
     const parsedLng = Number(location.coordinates[0]);
     const parsedLat = Number(location.coordinates[1]);
 
+    const normalizedAvailability = {
+      days:
+        Array.isArray(availability?.days) && availability.days.length > 0
+          ? availability.days
+          : DEFAULT_AVAILABILITY.days,
+      start_hour:
+        availability?.start_hour !== undefined
+          ? Number(availability.start_hour)
+          : DEFAULT_AVAILABILITY.start_hour,
+      end_hour:
+        availability?.end_hour !== undefined
+          ? Number(availability.end_hour)
+          : DEFAULT_AVAILABILITY.end_hour,
+    };
+
     const spot = await Spot.create({
       host_id: req.user._id,
       street_address: street_address.trim(),
@@ -88,9 +115,10 @@ export const createSpot = async (req, res) => {
         ? special_instructions.trim()
         : '',
       hourly_rate: Number(hourly_rate),
-      spot_images: spot_images || [],
-      is_active: is_active !== undefined ? is_active : true,
-      spot_status: spot_status || 'Approved',
+      spot_images: Array.isArray(spot_images) ? spot_images : [],
+      availability: normalizedAvailability,
+      is_active: is_active !== undefined ? Boolean(is_active) : true,
+      spot_status: 'Approved',
       location: {
         type: 'Point',
         coordinates: [parsedLng, parsedLat],
@@ -111,8 +139,14 @@ export const createSpot = async (req, res) => {
 export const updateSpot = async (req, res) => {
   try {
     const { id } = req.params;
-    const { street_address, special_instructions, hourly_rate, location } =
-      req.body;
+    const {
+      street_address,
+      special_instructions,
+      hourly_rate,
+      spot_images,
+      availability,
+      location,
+    } = req.body;
 
     const spot = await Spot.findById(id);
     if (!spot) {
@@ -137,6 +171,26 @@ export const updateSpot = async (req, res) => {
       Number(hourly_rate) > 0
     ) {
       spot.hourly_rate = Number(hourly_rate);
+    }
+    if (Array.isArray(spot_images)) {
+      spot.spot_images = spot_images;
+    }
+    if (availability && typeof availability === 'object') {
+      spot.availability = {
+        days:
+          Array.isArray(availability.days) && availability.days.length > 0
+            ? availability.days
+            : spot.availability?.days || DEFAULT_AVAILABILITY.days,
+        start_hour:
+          availability.start_hour !== undefined
+            ? Number(availability.start_hour)
+            : (spot.availability?.start_hour ??
+              DEFAULT_AVAILABILITY.start_hour),
+        end_hour:
+          availability.end_hour !== undefined
+            ? Number(availability.end_hour)
+            : (spot.availability?.end_hour ?? DEFAULT_AVAILABILITY.end_hour),
+      };
     }
     if (
       location &&
@@ -253,7 +307,7 @@ export const getNearbySpots = async (req, res) => {
       },
       hourly_rate: { $lte: parsedMaxPrice },
       is_active: true,
-      spot_status: { $in: ['Approved', 'Pending'] },
+      spot_status: 'Approved',
     }).populate('host_id', 'full_name email phone_number');
 
     const hostIds = [
@@ -296,12 +350,10 @@ export const getNearbySpots = async (req, res) => {
       return obj;
     });
 
-    return res
-      .status(200)
-      .json({
-        message: 'Nearby spots fetched successfully.',
-        spots: enrichedSpots,
-      });
+    return res.status(200).json({
+      message: 'Nearby spots fetched successfully.',
+      spots: enrichedSpots,
+    });
   } catch (error) {
     return res
       .status(500)
@@ -315,14 +367,12 @@ export const getSpotSchedule = async (req, res) => {
     const { id } = req.params;
     const now = new Date();
 
-    // Check if any reservation is currently active, confirmed, or pending
     const activeBooking = await Booking.findOne({
       spot_id: id,
       booking_status: { $in: ['Pending', 'Confirmed', 'Active_Parking'] },
       scheduled_checkout: { $gte: now },
     }).sort({ scheduled_checkout: -1 });
 
-    // Fetch upcoming bookings for schedule list
     const upcomingBookings = await Booking.find({
       spot_id: id,
       booking_status: { $in: ['Pending', 'Confirmed', 'Active_Parking'] },
@@ -340,7 +390,6 @@ export const getSpotSchedule = async (req, res) => {
       });
     }
 
-    // 15-minute turnaround buffer calculation
     const BUFFER_MS = 15 * 60 * 1000;
     const nextAvailableDate = new Date(
       activeBooking.scheduled_checkout.getTime() + BUFFER_MS,

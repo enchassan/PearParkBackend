@@ -89,6 +89,29 @@ export const requestBooking = async (req, res) => {
         .status(400)
         .json({ message: 'Hosts cannot reserve their own parking space.' });
     }
+    // Enforce host's availability calendar block (FR-03)
+    if (spot.availability) {
+      const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const reqDay = dayNames[checkinDate.getDay()];
+      const allowedDays = spot.availability.days || dayNames;
+
+      if (!allowedDays.includes(reqDay)) {
+        return res.status(400).json({
+          message: `This spot is not available on ${reqDay}. Available days: ${allowedDays.join(', ')}.`,
+        });
+      }
+
+      const startHr = spot.availability.start_hour ?? 0;
+      const endHr = spot.availability.end_hour ?? 24;
+      const reqStartHr = checkinDate.getHours() + checkinDate.getMinutes() / 60;
+      const reqEndHr = checkoutDate.getHours() + checkoutDate.getMinutes() / 60;
+
+      if (endHr > startHr && (reqStartHr < startHr || reqEndHr > endHr)) {
+        return res.status(400).json({
+          message: `This spot only operates between ${String(startHr).padStart(2, '0')}:00 and ${String(endHr).padStart(2, '0')}:00.`,
+        });
+      }
+    }
 
     // 15-minute turnaround safety buffer (in milliseconds)
     const BUFFER_MS = 15 * 60 * 1000;
