@@ -59,15 +59,29 @@ const bookingSchema = new mongoose.Schema(
       enum: ['JazzCash', 'EasyPaisa'],
       default: 'EasyPaisa',
     },
+    transaction_id: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     booking_status: {
       type: String,
-      enum: ['Pending', 'Awaiting_Payment', 'Confirmed', 'Active_Parking', 'Completed', 'Declined', 'Cancelled', 'Expired'],
+      enum: [
+        'Pending',
+        'Awaiting_Payment',
+        'Confirmed',
+        'Active_Parking',
+        'Completed',
+        'Declined',
+        'Cancelled',
+        'Expired',
+      ],
       default: 'Pending',
     },
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 export default mongoose.model('Booking', bookingSchema);

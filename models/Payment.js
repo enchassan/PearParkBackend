@@ -12,6 +12,11 @@ const paymentSchema = new mongoose.Schema(
       enum: ['JazzCash', 'EasyPaisa'],
       required: true,
     },
+    wallet_number: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     transaction_id: {
       type: String,
       required: true,
@@ -22,15 +27,29 @@ const paymentSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    platform_commission_fee: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    host_net_earnings: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     escrow_status: {
       type: String,
       enum: ['Escrow_Locked', 'Settled', 'Refunded'],
       default: 'Escrow_Locked',
     },
+    settled_at: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 export default mongoose.model('Payment', paymentSchema);

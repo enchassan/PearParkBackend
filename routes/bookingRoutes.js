@@ -4,6 +4,7 @@ import {
   listBookings,
   requestBooking,
   respondToBooking,
+  authorizeBookingPayment,
   checkInBooking,
   checkOutBooking,
   cancelBooking,
@@ -14,6 +15,7 @@ const router = express.Router();
 router.get('', authMiddleware, listBookings);
 router.post('/request', authMiddleware, requestBooking);
 router.patch('/:id/respond', authMiddleware, respondToBooking);
+router.post('/:id/pay', authMiddleware, authorizeBookingPayment);
 router.patch('/:id/checkin', authMiddleware, checkInBooking);
 router.patch('/:id/checkout', authMiddleware, checkOutBooking);
 router.patch('/:id/cancel', authMiddleware, cancelBooking);

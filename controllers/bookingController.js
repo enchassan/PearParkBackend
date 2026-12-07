@@ -1,4 +1,8 @@
 import { emitToUser } from '../utils/socket.js';
+import {
+  authorizeWalletPayment,
+  disburseEscrowPayout,
+} from '../services/paymentGatewayService.js';
 import Booking from '../models/Booking.js';
 import Spot from '../models/Spot.js';
 import Payment from '../models/Payment.js';
@@ -8,7 +12,6 @@ export const listBookings = async (req, res) => {
   try {
     let filter = {};
 
-    // Scope queries: Drivers see theirs, Hosts see theirs, Admin sees all
     if (req.user) {
       if (req.user.role === 'Driver') {
         filter = { driver_id: req.user._id };
@@ -77,19 +80,18 @@ export const requestBooking = async (req, res) => {
       return res.status(404).json({ message: 'Spot not found.' });
     }
 
-    // Block hidden or admin-suspended spots
     if (!spot.is_active || spot.spot_status === 'Suspended') {
       return res.status(400).json({
         message: 'This parking spot is currently unavailable for booking.',
       });
     }
 
-    // Host cannot book their own spot
     if (spot.host_id.toString() === req.user._id.toString()) {
       return res
         .status(400)
         .json({ message: 'Hosts cannot reserve their own parking space.' });
     }
+
     // Enforce host's availability calendar block (FR-03)
     if (spot.availability) {
       const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -114,23 +116,20 @@ export const requestBooking = async (req, res) => {
       }
     }
 
-    // 15-minute turnaround safety buffer (in milliseconds)
     const BUFFER_MS = 15 * 60 * 1000;
-
-    // Fetch existing active or pending reservations for this parking space
     const existingBookings = await Booking.find({
       spot_id,
-      booking_status: { $in: ['Pending', 'Confirmed', 'Active_Parking'] },
+      booking_status: {
+        $in: ['Pending', 'Awaiting_Payment', 'Confirmed', 'Active_Parking'],
+      },
     });
 
     const hasCollision = existingBookings.some((b) => {
       const existingStart = new Date(b.scheduled_checkin).getTime();
       const existingEndWithBuffer =
         new Date(b.scheduled_checkout).getTime() + BUFFER_MS;
-
       const reqStart = checkinDate.getTime();
       const reqEnd = checkoutDate.getTime();
-
       return reqStart < existingEndWithBuffer && reqEnd > existingStart;
     });
 
@@ -178,7 +177,7 @@ export const requestBooking = async (req, res) => {
   }
 };
 
-// 3. Respond to Booking (Host Accept / Decline)
+// 3. Respond to Booking (Host Accept -> Awaiting_Payment, Decline -> Declined)
 export const respondToBooking = async (req, res) => {
   try {
     const { id } = req.params;
@@ -207,14 +206,16 @@ export const respondToBooking = async (req, res) => {
       });
     }
 
-    booking.booking_status = decision === 'Accept' ? 'Confirmed' : 'Declined';
+    booking.booking_status =
+      decision === 'Accept' ? 'Awaiting_Payment' : 'Declined';
     await booking.save();
+
     emitToUser(booking.driver_id, 'booking_status_updated', {
       bookingId: booking._id,
       status: booking.booking_status,
       message:
         decision === 'Accept'
-          ? 'Your booking request was accepted by the host!'
+          ? 'Host accepted! Please authorize payment via JazzCash or EasyPaisa to lock escrow and confirm your slot.'
           : 'Your booking request was declined. Please choose another spot.',
     });
 
@@ -229,7 +230,78 @@ export const respondToBooking = async (req, res) => {
   }
 };
 
-// 4. Driver Check-In (FR-12) - Enforcing Single Active Parking Session
+// 4. Authorize M-Wallet Payment & Lock Escrow (FR-14, FR-15)
+export const authorizeBookingPayment = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { payment_gateway, wallet_number, mpin } = req.body;
+
+    const booking = await Booking.findById(id);
+    if (!booking) {
+      return res.status(404).json({ message: 'Booking not found.' });
+    }
+
+    if (booking.driver_id.toString() !== req.user._id.toString()) {
+      return res.status(403).json({
+        message: 'You are not authorized to pay for this booking.',
+      });
+    }
+
+    if (booking.booking_status !== 'Awaiting_Payment') {
+      return res.status(400).json({
+        message: `Payment is only allowed for bookings awaiting payment (current status: ${booking.booking_status}).`,
+      });
+    }
+
+    const gatewayResult = await authorizeWalletPayment({
+      gateway_provider: payment_gateway || 'EasyPaisa',
+      wallet_number,
+      mpin,
+      amount_pkr: booking.total_fee,
+    });
+
+    const platform_commission_fee = Math.round(Number(booking.total_fee) * 0.1);
+    const host_net_earnings = Math.max(
+      0,
+      Number(booking.total_fee) - platform_commission_fee,
+    );
+
+    const payment = await Payment.create({
+      booking_id: booking._id,
+      gateway_provider: gatewayResult.gateway_provider,
+      wallet_number: gatewayResult.wallet_number,
+      transaction_id: gatewayResult.transaction_id,
+      amount_pkr: booking.total_fee,
+      platform_commission_fee,
+      host_net_earnings,
+      escrow_status: 'Escrow_Locked',
+    });
+
+    booking.payment_gateway = gatewayResult.gateway_provider;
+    booking.transaction_id = gatewayResult.transaction_id;
+    booking.booking_status = 'Confirmed';
+    await booking.save();
+
+    emitToUser(booking.host_id, 'booking_status_updated', {
+      bookingId: booking._id,
+      status: 'Confirmed',
+      message: `Driver authorized Rs. ${booking.total_fee} via ${gatewayResult.gateway_provider} (Escrow Locked).`,
+    });
+
+    return res.status(200).json({
+      message: 'Payment authorized and funds locked in escrow.',
+      booking,
+      payment,
+    });
+  } catch (error) {
+    const status = error.statusCode || 500;
+    return res.status(status).json({
+      message: error.message || 'Payment authorization failed.',
+    });
+  }
+};
+
+// 5. Driver Check-In (FR-12) - Enforcing Single Active Parking Session
 export const checkInBooking = async (req, res) => {
   try {
     const { id } = req.params;
@@ -247,11 +319,10 @@ export const checkInBooking = async (req, res) => {
 
     if (booking.booking_status !== 'Confirmed') {
       return res.status(400).json({
-        message: `Only confirmed bookings can be checked in (current status: ${booking.booking_status}).`,
+        message: `Only confirmed (escrow-funded) bookings can be checked in (current status: ${booking.booking_status}).`,
       });
     }
 
-    // Guardrail: A driver cannot have more than ONE active parking session at a time
     const existingActive = await Booking.findOne({
       driver_id: req.user._id,
       booking_status: 'Active_Parking',
@@ -260,14 +331,14 @@ export const checkInBooking = async (req, res) => {
 
     if (existingActive) {
       return res.status(400).json({
-        message: `Active parking in progress: You are currently parked at "${existingActive.spot_id?.street_address || 'another spot'}". You must check out and pay before checking into another space.`,
+        message: `Active parking in progress: You are currently parked at "${existingActive.spot_id?.street_address || 'another spot'}". You must check out before checking into another space.`,
       });
     }
 
     booking.actual_checkin = new Date();
     booking.booking_status = 'Active_Parking';
     await booking.save();
-    // In checkInBooking:
+
     emitToUser(booking.host_id, 'booking_status_updated', {
       bookingId: booking._id,
       status: 'Active_Parking',
@@ -284,7 +355,7 @@ export const checkInBooking = async (req, res) => {
   }
 };
 
-// 5. Driver Check-Out & Overstay Penalty Settlement (FR-13, FR-14, FR-16)
+// 6. Driver Check-Out & Escrow Settlement (FR-13, FR-15, FR-16)
 export const checkOutBooking = async (req, res) => {
   try {
     const { id } = req.params;
@@ -314,18 +385,17 @@ export const checkOutBooking = async (req, res) => {
     booking.actual_checkout = now;
     booking.booking_status = 'Completed';
 
-    // OVERSTAY PENALTY ALGORITHM (Rs. 100/hr)
     const scheduledEnd = new Date(booking.scheduled_checkout).getTime();
     const actualEnd = now.getTime();
-    const GRACE_PERIOD_MS = 5 * 60 * 1000; // 5-minute courtesy grace period
-    const PENALTY_RATE_PER_HOUR = 100; // Rs. 100/hr flat overstay penalty
+    const GRACE_PERIOD_MS = 5 * 60 * 1000;
+    const PENALTY_RATE_PER_HOUR = 100;
 
     let overstayHours = 0;
     let overstayFee = 0;
 
     if (actualEnd > scheduledEnd + GRACE_PERIOD_MS) {
       const overstayDurationMs = actualEnd - scheduledEnd;
-      overstayHours = Math.ceil(overstayDurationMs / (1000 * 60 * 60)); // rounded up to next hour
+      overstayHours = Math.ceil(overstayDurationMs / (1000 * 60 * 60));
       overstayFee = overstayHours * PENALTY_RATE_PER_HOUR;
     }
 
@@ -337,26 +407,54 @@ export const checkOutBooking = async (req, res) => {
     if (typeof review_comment === 'string')
       booking.review_comment = review_comment.trim();
     if (payment_gateway) booking.payment_gateway = payment_gateway;
+
+    // Settle existing Escrow_Locked payment (or create fallback for older seeded bookings)
+    let payment = await Payment.findOne({ booking_id: booking._id });
+    const txnId =
+      payment?.transaction_id ||
+      booking.transaction_id ||
+      `TXN-${Date.now().toString().slice(-6)}`;
+
+    const settlement = await disburseEscrowPayout({
+      transaction_id: txnId,
+      gateway_provider:
+        payment?.gateway_provider || booking.payment_gateway || 'EasyPaisa',
+      amount_pkr: booking.total_fee,
+    });
+
+    if (payment) {
+      payment.amount_pkr = booking.total_fee;
+      payment.platform_commission_fee = settlement.platform_commission_fee;
+      payment.host_net_earnings = settlement.host_net_earnings;
+      payment.escrow_status = 'Settled';
+      payment.settled_at = settlement.settled_at;
+      await payment.save();
+    } else {
+      payment = await Payment.create({
+        booking_id: booking._id,
+        gateway_provider: booking.payment_gateway || 'EasyPaisa',
+        transaction_id: txnId,
+        amount_pkr: booking.total_fee,
+        platform_commission_fee: settlement.platform_commission_fee,
+        host_net_earnings: settlement.host_net_earnings,
+        escrow_status: 'Settled',
+        settled_at: settlement.settled_at,
+      });
+    }
+
+    booking.transaction_id = payment.transaction_id;
     await booking.save();
-    // In checkOutBooking:
+
     emitToUser(booking.host_id, 'booking_status_updated', {
       bookingId: booking._id,
       status: 'Completed',
-      message: `Driver checked out. Total settled: Rs. ${booking.total_fee}.`,
-    });
-
-    // Settle in Payment ledger with updated total fee
-    await Payment.create({
-      booking_id: booking._id,
-      gateway_provider: payment_gateway || 'EasyPaisa',
-      transaction_id: `TXN-${Date.now().toString().slice(-6)}`,
-      amount_pkr: booking.total_fee,
-      escrow_status: 'Settled',
+      message: `Driver checked out. Escrow settled (Net payout: Rs. ${settlement.host_net_earnings}).`,
     });
 
     return res.status(200).json({
-      message: 'Driver checked out successfully.',
+      message: 'Driver checked out and escrow disbursed successfully.',
       booking,
+      payment,
       overstay: {
         hours: overstayHours,
         fee: overstayFee,
@@ -370,7 +468,7 @@ export const checkOutBooking = async (req, res) => {
   }
 };
 
-// 6. Driver Cancel Booking (Pending or Confirmed only)
+// 7. Driver Cancel Booking (Refunds Escrow if already Confirmed)
 export const cancelBooking = async (req, res) => {
   try {
     const { id } = req.params;
@@ -386,23 +484,39 @@ export const cancelBooking = async (req, res) => {
         .json({ message: 'You are not authorized to cancel this booking.' });
     }
 
-    if (!['Pending', 'Confirmed'].includes(booking.booking_status)) {
+    if (
+      !['Pending', 'Awaiting_Payment', 'Confirmed'].includes(
+        booking.booking_status,
+      )
+    ) {
       return res.status(400).json({
         message: `Cannot cancel a booking that is already ${booking.booking_status}.`,
       });
     }
 
+    const wasEscrowFunded = booking.booking_status === 'Confirmed';
     booking.booking_status = 'Cancelled';
     await booking.save();
-    // In cancelBooking:
+
+    if (wasEscrowFunded) {
+      await Payment.findOneAndUpdate(
+        { booking_id: booking._id, escrow_status: 'Escrow_Locked' },
+        { escrow_status: 'Refunded' },
+      );
+    }
+
     emitToUser(booking.host_id, 'booking_status_updated', {
       bookingId: booking._id,
       status: 'Cancelled',
       message: 'A driver cancelled their booking request.',
     });
-    return res
-      .status(200)
-      .json({ message: 'Booking cancelled successfully.', booking });
+
+    return res.status(200).json({
+      message: wasEscrowFunded
+        ? 'Booking cancelled and escrow funds refunded.'
+        : 'Booking cancelled successfully.',
+      booking,
+    });
   } catch (error) {
     return res
       .status(500)
