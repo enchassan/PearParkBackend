@@ -13,17 +13,26 @@ import spotRoutes from './routes/spotRoutes.js';
 import bookingRoutes from './routes/bookingRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import User from './models/User.js';
+import uploadRoutes from './routes/uploadRoutes.js';
 
 dotenv.config();
 
 const app = express();
-const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || process.env.DEFAULT_ADMIN_EMAIL || 'admin@peerpark.com').toLowerCase();
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || process.env.DEFAULT_ADMIN_PASSWORD || 'Admin@123';
-const ADMIN_NAME = process.env.ADMIN_NAME || process.env.DEFAULT_ADMIN_NAME || 'Admin Hassan';
+const ADMIN_EMAIL = (
+  process.env.ADMIN_EMAIL ||
+  process.env.DEFAULT_ADMIN_EMAIL ||
+  'admin@peerpark.com'
+).toLowerCase();
+const ADMIN_PASSWORD =
+  process.env.ADMIN_PASSWORD ||
+  process.env.DEFAULT_ADMIN_PASSWORD ||
+  'Admin@123';
+const ADMIN_NAME =
+  process.env.ADMIN_NAME || process.env.DEFAULT_ADMIN_NAME || 'Admin Hassan';
 
 app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 const seedDefaultAdmin = async () => {
   try {
@@ -67,13 +76,18 @@ mongoose
   .catch((err) => console.error('❌ Database link failed:', err.message));
 
 app.get('/api/health', (req, res) => {
-  res.status(200).json({ status: 'online', message: 'PeerPark API Gateway running.' });
+  res
+    .status(200)
+    .json({ status: 'online', message: 'PeerPark API Gateway running.' });
 });
 
 app.use('/api/auth', authRoutes);
 app.use('/api/spots', spotRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/upload', uploadRoutes);
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, '0.0.0.0', () => console.log(`📡 Backend active on port ${PORT} (0.0.0.0)`));
+app.listen(PORT, '0.0.0.0', () =>
+  console.log(`📡 Backend active on port ${PORT} (0.0.0.0)`),
+);
