@@ -36,8 +36,13 @@ export const register = async (req, res) => {
     }
 
     const password_hash = await bcrypt.hash(password, 10);
-    const assignedRole = role || 'Driver';
-
+    const ALLOWED_ROLES = ['Driver', 'Host'];
+    const assignedRole = role ? String(role).trim() : 'Driver';
+    if (!ALLOWED_ROLES.includes(assignedRole)) {
+      return res
+        .status(400)
+        .json({ message: 'Invalid role. Allowed roles are Driver or Host.' });
+    }
     // Hosts start unverified pending admin audit; drivers are auto-verified
     const is_profile_verified = assignedRole === 'Driver';
 
@@ -166,11 +171,9 @@ export const updateProfile = async (req, res) => {
 
     if (new_password) {
       if (!current_password) {
-        return res
-          .status(400)
-          .json({
-            message: 'Current password is required to set a new password.',
-          });
+        return res.status(400).json({
+          message: 'Current password is required to set a new password.',
+        });
       }
       if (new_password.length < 6) {
         return res
