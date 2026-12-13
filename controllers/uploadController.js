@@ -5,9 +5,9 @@ const MAX_BASE64_BYTES = 5 * 1024 * 1024; // 5MB limit per Phase-1 spec
 
 const configureCloudinary = () => {
   cloudinary.config({
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-    api_key: process.env.CLOUDINARY_API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET,
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME?.trim(),
+    api_key: process.env.CLOUDINARY_API_KEY?.trim(),
+    api_secret: process.env.CLOUDINARY_API_SECRET?.trim(),
   });
 };
 
@@ -37,6 +37,15 @@ export const uploadImage = async (req, res) => {
       ? folder
       : 'peerpark/cnic';
 
+    // Right before cloudinary.uploader.upload(...)
+    console.log('Cloudinary ENV check:', {
+      cloud: process.env.CLOUDINARY_CLOUD_NAME?.trim(),
+      hasKey: !!process.env.CLOUDINARY_API_KEY?.trim(),
+      hasSecret: !!process.env.CLOUDINARY_API_SECRET?.trim(),
+      imagePrefix: image?.slice(0, 35),
+      approxKB: Math.round(approxBytes / 1024),
+    });
+
     const result = await cloudinary.uploader.upload(image, {
       folder: targetFolder,
       resource_type: 'image',
@@ -49,6 +58,9 @@ export const uploadImage = async (req, res) => {
       public_id: result.public_id,
     });
   } catch (error) {
+    // Inside the catch (error) block
+    console.error('Cloudinary FULL error:', error);
+
     return res.status(500).json({
       message: 'Failed to upload image to Cloudinary.',
       error: error.message,
